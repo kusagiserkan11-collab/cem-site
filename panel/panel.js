@@ -12,6 +12,7 @@
   const REASON = { sahte_profil: 'Sahte profil', taciz: 'Taciz', uygunsuz_icerik: 'Uygunsuz içerik', yas_alti_supheli: '18 yaş altı şüphesi', diger: 'Diğer' };
   const STATUS = { open: 'Açık', reviewing: 'İncelemede', actioned: 'İşlem yapıldı', dismissed: 'Haksız bulundu' };
   const PHOTO = { pending: 'Beklemede', approved: 'Onaylı', rejected: 'Reddedildi' };
+  const VERIFY_REASON = { farkli_kisi: 'Farklı kişi', yuz_gorunmuyor: 'Yüz görünmüyor', hareket_yok: 'Hareket yapılmamış' };
   const CATEGORY = { kufur: 'Küfür', nefret: 'Nefret', cinsel: 'Cinsel', siddet: 'Şiddet', cocuk: 'Çocuk güvenliği' };
 
   // Güvenli DOM üretici: metinler textContent ile yazılır
@@ -62,7 +63,7 @@
   async function signedVoice(paths, bucket = 'voice') {
     const out = {};
     if (!paths.length) return out;
-    const { data } = await sb.storage.from(bucket).createSignedUrls(paths, 600);
+    const { data } = await sb.storage.from(bucket).createSignedUrls(paths, bucket === 'verify' ? 3600 : 600);
     (data || []).forEach((x) => { if (x.signedUrl) out[x.path] = x.signedUrl; });
     return out;
   }
@@ -138,18 +139,19 @@
     setInterval(() => { if (document.visibilityState === 'visible') refreshCounts(); }, 60000);
   }
 
-  let counts = { reports: 0, photos: 0, stories: 0, oldReports: 0 };
+  let counts = { reports: 0, photos: 0, stories: 0, verify: 0, oldReports: 0 };
   async function refreshCounts() {
     try {
       const open = await rpc('mod_reports', { p_status: 'open', p_limit: 200 });
       const photos = await rpc('mod_pending_photos', { p_limit: 100 });
       const stories = await rpc('mod_pending_stories', { p_limit: 100 });
-      counts = { reports: open.length, photos: photos.length, stories: stories.length, oldReports: open.filter((r) => ageOf(r.report_created_at).old).length };
+      const verify = await rpc('mod_pending_verifications', { p_limit: 100 });
+      counts = { verify: verify.length, reports: open.length, photos: photos.length, stories: stories.length, oldReports: open.filter((r) => ageOf(r.report_created_at).old).length };
       renderTabs();
     } catch (e) { toast(e.message, true); }
   }
   function renderTabs() {
-    const tabs = [['reports', 'Şikayetler', counts.reports], ['photos', 'Fotoğraflar', counts.photos], ['stories', 'Hikâyeler', counts.stories], ['suspended', 'Askıdaki hesaplar', 0], ['terms', 'Yasaklı terimler', 0], ['quiz', 'Üyelik sınavı', 0]];
+    const tabs = [['reports', 'Şikayetler', counts.reports], ['photos', 'Fotoğraflar', counts.photos], ['stories', 'Hikâyeler', counts.stories], ['verify', 'Onaylı profil', counts.verify], ['suspended', 'Askıdaki hesaplar', 0], ['terms', 'Yasaklı terimler', 0], ['quiz', 'Üyelik sınavı', 0]];
     const nav = $('tabs'); nav.replaceChildren();
     for (const [id, label, n] of tabs) {
       nav.append(h('button', { class: 'tab' + (state.tab === id ? ' on' : ''), onclick: () => { state.tab = id; state.selected = null; refresh(); } }, label, n ? h('span', { class: 'badge' }, n) : null));
@@ -164,6 +166,7 @@
       if (state.tab === 'reports') await viewReports();
       else if (state.tab === 'photos') await viewPhotos();
       else if (state.tab === 'stories') await viewStories();
+      else if (state.tab === 'verify') await viewVerify();
       else if (state.tab === 'suspended') await viewSuspended();
       else if (state.tab === 'quiz') await viewQuiz();
       else await viewTerms();
@@ -277,12 +280,15 @@
   // ---------- Fotoğraflar ----------
   async function viewPhotos() {
     const rows = await rpc('mod_pending_photos', { p_limit: 60 });
+    // Onaylı profilin yeni fotoğrafı, işaretin verildiği fotoğraflarla yan yana gösterilir
+    const refs = Object.fromEntries((rows.length ? await rpc('mod_verified_profiles', { p_users: rows.map((r) => r.photo_user) }) : []).map((x) => [x.v_user, x.v_photos]));
     const view = $('view');
     const bar = h('div', { class: 'row' }, h('strong', {}, 'Onay bekleyen fotoğraflar'), h('button', { class: 'small', onclick: refresh }, 'Yenile'), h('span', { class: 'muted' }, 'Onaylanana kadar başkaları göremez.'));
     if (!rows.length) { view.replaceChildren(bar, h('p', { class: 'empty' }, 'Onay bekleyen fotoğraf yok.')); return; }
-    const urls = await signed(rows.map((r) => r.photo_path));
+    const urls = await signed([...rows.map((r) => r.photo_path), ...rows.flatMap((r) => refs[r.photo_user] || [])]);
     const grid = h('div', { class: 'grid' }, rows.map((r) => {
-      const card = h('div', { class: 'pcard' }, photoBox(urls[r.photo_path], 'pending', null), h('div', { class: 'kv' }, `${r.user_name} · ${ageOf(r.photo_created_at).text} önce`));
+      const card = h('div', { class: 'pcard' }, photoBox(urls[r.photo_path], 'pending', null), h('div', { class: 'kv' }, `${r.user_name} · ${ageOf(r.photo_created_at).text} önce`),
+        refs[r.photo_user] ? [h('p', { class: 'kv' }, 'Onaylı profil. Aynı kişi mi? Değilse reddet.'), h('div', { class: 'photos refs' }, refs[r.photo_user].map((p) => photoBox(urls[p], 'approved', null)))] : null);
       const act = (status) => async () => {
         try { await rpc('mod_review_photo', { p_photo: r.photo_id, p_status: status }); card.remove(); toast(status === 'approved' ? 'Onaylandı.' : 'Reddedildi.'); refreshCounts(); } catch (e) { toast(e.message, true); }
       };
@@ -308,6 +314,49 @@
       return card;
     }));
     view.replaceChildren(bar, grid);
+  }
+
+  // ---------- Onaylı profil (video ile fotoğrafları karşılaştırma) ----------
+  async function viewVerify() {
+    const [rows, done] = await Promise.all([rpc('mod_pending_verifications', { p_limit: 40 }), rpc('mod_verified_profiles')]);
+    const view = $('view');
+    const bar = h('div', { class: 'row' }, h('strong', {}, 'Onay bekleyen videolar'), h('button', { class: 'small', onclick: refresh }, 'Yenile'),
+      h('span', { class: 'muted' }, 'Videodaki kişi fotoğraflardakiyle aynı mı ve istenen hareketi yapıyor mu? Karar verince video silinir. 7 gün incelenmeyen video kendiliğinden silinir.'));
+    const urls = await signed(rows.flatMap((r) => r.v_photos.map((p) => p.path)));
+    const vurls = await signedVoice(rows.map((r) => r.v_path), 'verify');
+    const cards = rows.map((r) => {
+      const card = h('div', { class: 'card vcard' });
+      const reason = h('select', { 'aria-label': 'Red sebebi' }, h('option', { value: '' }, 'Red sebebi seç'), Object.entries(VERIFY_REASON).map(([k, t]) => h('option', { value: k }, t)));
+      const act = (status) => async () => {
+        if (status === 'rejected' && !reason.value) { toast('Önce red sebebini seç.', true); return; }
+        try {
+          await rpc('mod_review_verification', { p_user: r.v_user, p_path: r.v_path, p_status: status, p_reason: status === 'rejected' ? reason.value : null, p_photos: r.v_photos.map((p) => p.path) });
+          // Silinemezse depolama süpürgesi siler
+          const { error } = await sb.storage.from('verify').remove([r.v_path]);
+          toast((status === 'approved' ? 'Profil onaylandı, ' : 'Reddedildi, ') + (error ? 'video birazdan silinecek.' : 'video silindi.')); refresh();
+        } catch (e) { toast(e.message, true); }
+      };
+      const url = vurls[r.v_path];
+      card.append(
+        h('h3', {}, `${r.v_name}, ${r.v_age}`),
+        h('p', {}, 'İstenen hareket: ', h('strong', {}, r.v_task)),
+        h('p', { class: 'kv' }, `${{ kadin: 'Kadın', erkek: 'Erkek', diger: 'Diğer' }[r.v_gender] || r.v_gender} · ${ageOf(r.v_at).text} önce gönderildi`),
+        h('div', { class: 'compare' },
+          h('div', {}, h('div', { class: 'kv' }, 'Video'),
+            url ? h('video', { src: url, controls: true, playsinline: true, preload: 'metadata' }) : h('p', { class: 'error' }, 'Video dosyası açılamadı.'),
+            url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Video oynamıyorsa yeni sekmede aç') : null),
+          h('div', {}, h('div', { class: 'kv' }, 'Fotoğrafları (büyütmek için dokun)'),
+            h('div', { class: 'photos' }, r.v_photos.map((p) => photoBox(urls[p.path], p.status, PHOTO[p.status]))))),
+        h('div', { class: 'actions' }, h('button', { class: 'ok', onclick: act('approved') }, 'Aynı kişi, onayla'), reason, h('button', { class: 'danger', onclick: act('rejected') }, 'Reddet')));
+      return card;
+    });
+    const table = done.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Hesap', 'Onaylandı', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, done.map((r) => h('tr', {}, h('td', {}, r.v_name), h('td', {}, fmt(r.v_since)),
+        h('td', {}, h('button', { class: 'small danger', onclick: async () => {
+          if (!confirm(`${r.v_name} için onay işareti kaldırılsın mı?`)) return;
+          try { await rpc('mod_unverify', { p_user: r.v_user }); toast('Onay kaldırıldı.'); refresh(); } catch (e) { toast(e.message, true); }
+        } }, 'Onayı kaldır')))))) : h('p', { class: 'empty' }, 'Henüz onaylı profil yok.');
+    view.replaceChildren(bar, ...(cards.length ? cards : [h('p', { class: 'empty' }, 'Bekleyen video yok.')]), h('h3', {}, `Onaylı profiller (${done.length})`), table);
   }
 
   // ---------- Askıdaki hesaplar ----------

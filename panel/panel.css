@@ -70,6 +70,14 @@ tr.sel td { background: #E3F1EC; }
 .lightbox { position: fixed; inset: 0; background: rgba(0, 0, 0, .85); display: flex; align-items: center; justify-content: center; z-index: 30; cursor: zoom-out; }
 .lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 12px; }
 .empty { text-align: center; color: var(--muted); padding: 40px 0; }
+/* Onaylı profil sekmesi */
+.vcard { margin-bottom: 14px; }
+.vcard p { margin: 4px 0; }
+.compare { display: grid; grid-template-columns: minmax(220px, 340px) 1fr; gap: 16px; margin-top: 10px; }
+.compare video { display: block; width: 100%; max-height: 460px; margin: 8px 0 6px; border-radius: 10px; background: #000; }
+.compare .photos { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.photos.refs { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 640px) { .compare { grid-template-columns: 1fr; } .compare .photos { grid-template-columns: 1fr 1fr; } }
 /* Üyelik sınavı sekmesi */
 label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: 500; margin: 4px 14px 4px 0; }
 label.inline input { display: inline-block; width: 90px; margin: 0; }
