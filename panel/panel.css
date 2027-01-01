@@ -15,6 +15,7 @@ button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
 button.ok { background: var(--ok); border-color: var(--ok); color: #fff; font-weight: 700; }
 button.danger { background: #fff; border-color: var(--danger); color: var(--danger); font-weight: 700; }
+button.danger.full { background: var(--danger); color: #fff; }
 button.ghost { background: transparent; }
 button.small { padding: 4px 10px; font-size: 13px; }
 input, select, textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; max-width: 100%; }
@@ -36,12 +37,15 @@ th { background: #F7F3EA; font-size: 13px; color: var(--muted); }
 tr.click { cursor: pointer; }
 tr.click:hover td { background: #F2F8F5; }
 tr.sel td { background: #E3F1EC; }
+tr.hot td { background: #FDF1EF; }
+tr.hot td:first-child { box-shadow: inset 4px 0 0 var(--danger); }
 .old { color: var(--danger); font-weight: 700; }
 .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); background: #fff; margin-right: 4px; }
 .pill.red { color: var(--danger); border-color: var(--danger); }
 .pill.green { color: var(--ok); border-color: var(--ok); }
 .pill.orange { color: var(--warn); border-color: var(--warn); }
 .detail { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(300px, 1fr); gap: 16px; margin-top: 16px; }
+#detailBox, .card { scroll-margin-top: 76px; } /* üstteki sabit çubuğun altında kalmasın */
 @media (max-width: 900px) { .detail { grid-template-columns: 1fr; } }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
 .card h3 { margin: 0 0 8px; font-size: 16px; }
@@ -59,13 +63,14 @@ tr.sel td { background: #E3F1EC; }
 .msg small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
 .actions { margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .checks label { font-weight: 500; margin: 4px 0; display: flex; gap: 8px; align-items: center; }
-.checks input { width: auto; margin: 0; }
+.checks input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--danger); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
 .pcard { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; }
 .pcard .photo { cursor: zoom-in; }
 .pcard .btns { display: flex; gap: 6px; margin-top: 8px; }
 .pcard .btns button { flex: 1; }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 12px; z-index: 20; max-width: 90vw; }
+.toast button.undo { margin-left: 14px; background: #F4B13E; border-color: #F4B13E; color: var(--ink); font-weight: 700; }
 .toast.bad { background: var(--danger); }
 .lightbox { position: fixed; inset: 0; background: rgba(0, 0, 0, .85); display: flex; align-items: center; justify-content: center; z-index: 30; cursor: zoom-out; }
 .lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 12px; }
@@ -96,11 +101,15 @@ li.right { font-weight: 700; color: var(--ok); }
   .login { margin: 20px 12px; padding: 20px; }
   label input { max-width: none; }
   input, select, textarea { font-size: 16px; } /* iPhone 16 pikselden küçük kutuya dokununca sayfayı büyütür */
-  .tabs { flex-wrap: nowrap; overflow-x: auto; margin: 0 -12px 14px; padding: 0 12px 4px; }
-  .tab { flex: none; }
+  /* Bekleyen sayıların hepsi bir bakışta görünsün: sekmeler yana kaymaz, alt satıra geçer */
+  .tabs { gap: 6px; }
+  .tab { padding: 9px 12px; font-size: 14px; }
+  .wide { display: none; }
+  .checks label { padding: 8px 0; }
+  .toast { left: 12px; right: 12px; bottom: auto; top: calc(64px + env(safe-area-inset-top)); transform: none; max-width: none; display: flex; align-items: center; justify-content: space-between; }
   .grid { grid-template-columns: 1fr 1fr; gap: 10px; }
   .pcard .btns { flex-direction: column; }
   .pcard .btns button, .actions button { padding: 12px 10px; font-size: 15px; }
-  .pcard .btns button.danger { margin-top: 4px; }
+  .pcard .btns button.danger { margin-top: 10px; }
   table { display: block; overflow-x: auto; }
 }

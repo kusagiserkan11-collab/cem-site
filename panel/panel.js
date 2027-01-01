@@ -33,9 +33,39 @@
   let toastTimer;
   function toast(msg, bad) {
     const t = $('toast');
+    if (waiting) flush(); // bekleyen karar varsa mesajın altında kalmasın, hemen yazılır
     t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 6000 : 3000);
   }
+  // Geri alınabilir karar: 6 saniye beklenir, sonra sunucuya yazılır. Başka işe geçilirse ya da sayfa arka plana düşerse hemen yazılır.
+  let waiting = null;
+  async function flush() {
+    const w = waiting; if (!w) return;
+    waiting = null; clearTimeout(w.timer); $('toast').hidden = true;
+    try { await w.run(); if (w.done) w.done(); } catch (e) { w.undo(); toast(e.message, true); }
+  }
+  async function later(msg, run, undo, done) {
+    await flush();
+    const w = { run, undo, done, timer: setTimeout(flush, 6000) };
+    waiting = w;
+    clearTimeout(toastTimer);
+    const t = $('toast');
+    t.className = 'toast'; t.hidden = false;
+    t.replaceChildren(h('span', {}, msg), h('button', { class: 'undo', onclick: () => { if (waiting !== w) return; waiting = null; clearTimeout(w.timer); undo(); toast('Geri alındı, hiçbir şey değişmedi.'); } }, 'Geri al'));
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+
+  // Önce güvenlik: 18 yaş altı, sonra tehdit ve ifşa. Uygulama bu ikisini "diger" sebebiyle, adı açıklamanın başında gönderir.
+  const NAMED = /^(Tehdit veya şantaj|Nefret söylemi|Kimliğimi ya da inancımı ifşa etti)(?::\s*|$)/;
+  function urgency(reason, details) {
+    if (reason === 'yas_alti_supheli') return 0;
+    return /^(Tehdit|Kimliğimi)/.test(details || '') ? 1 : 2;
+  }
+  function reasonText(reason, details) {
+    const m = reason === 'diger' && NAMED.exec(details || '');
+    return m ? m[1] : REASON[reason] || reason;
+  }
+
   async function rpc(name, args) {
     const { data, error } = await sb.rpc(name, args);
     if (error) throw new Error(error.message || 'İşlem başarısız');
@@ -160,6 +190,7 @@
     if (counts.oldReports > 0) { a.hidden = false; a.textContent = `${counts.oldReports} şikayet 24 saatten eski. Mağaza kuralları şikayetlere zamanında yanıt verilmesini ister.`; } else a.hidden = true;
   }
   async function refresh() {
+    await flush();
     await refreshCounts();
     const view = $('view'); view.replaceChildren(h('p', { class: 'muted' }, 'Yükleniyor...'));
     try {
@@ -176,29 +207,36 @@
   // ---------- Şikayetler ----------
   async function viewReports() {
     const rows = await rpc('mod_reports', { p_status: state.filter, p_limit: 100 });
+    if (state.filter === 'open') rows.sort((a, b) => urgency(a.report_reason, a.report_details) - urgency(b.report_reason, b.report_details)); // eşitlikte en eski üstte kalır
     const view = $('view');
     const filter = h('select', { onchange: (e) => { state.filter = e.target.value; state.selected = null; refresh(); } },
       ['open', 'closed', 'all'].map((v) => h('option', { value: v, selected: state.filter === v }, { open: 'Açık ve incelemede', closed: 'Kapanmış', all: 'Hepsi' }[v])));
-    const bar = h('div', { class: 'row' }, h('strong', {}, 'Durum:'), filter, h('button', { class: 'small', onclick: refresh }, 'Yenile'), h('span', { class: 'muted' }, 'En eski şikayet en üstte.'));
+    const bar = h('div', { class: 'row' }, h('strong', {}, 'Durum:'), filter, h('button', { class: 'small', onclick: refresh }, 'Yenile'), h('span', { class: 'muted' }, state.filter === 'open' ? 'Önce 18 yaş altı ve tehdit, sonra en eskiler.' : 'En eski şikayet en üstte.'));
     if (!rows.length) { view.replaceChildren(bar, h('p', { class: 'empty' }, 'Bu listede şikayet yok.')); return; }
     const body = h('tbody', {}, rows.map((r) => {
       const age = ageOf(r.report_created_at);
-      return h('tr', { class: 'click' + (String(state.selected) === String(r.report_id) ? ' sel' : ''), onclick: () => openDetail(r.report_id) },
+      const open = r.report_status === 'open' || r.report_status === 'reviewing';
+      const hot = open && urgency(r.report_reason, r.report_details) < 2;
+      const detail = String(r.report_details || '').replace(NAMED, '');
+      return h('tr', { 'data-id': r.report_id, class: 'click' + (hot ? ' hot' : '') + (String(state.selected) === String(r.report_id) ? ' sel' : ''), onclick: () => openDetail(r.report_id) },
         h('td', { class: age.old ? 'old' : '' }, age.text),
-        h('td', {}, CONTEXT[r.report_context] || r.report_context),
-        h('td', {}, REASON[r.report_reason] || r.report_reason),
+        h('td', { class: 'wide' }, CONTEXT[r.report_context] || r.report_context),
+        h('td', {}, h('strong', { class: hot ? 'old' : '' }, reasonText(r.report_reason, r.report_details)), detail ? h('div', { class: 'kv' }, detail.length > 70 ? detail.slice(0, 70) + '…' : detail) : null),
         h('td', {}, r.reported_name || '(silinmiş)', r.reported_suspended ? pill('askıda', 'red') : null, r.total_against > 1 ? pill(`${r.total_against} şikayet`, 'orange') : null),
-        h('td', {}, r.reporter_name || '(silinmiş)'),
+        h('td', { class: 'wide' }, r.reporter_name || '(silinmiş)'),
         h('td', {}, STATUS[r.report_status] || r.report_status));
     }));
-    const table = h('table', {}, h('thead', {}, h('tr', {}, ['Yaş', 'Bağlam', 'Sebep', 'Şikayet edilen', 'Şikayet eden', 'Durum'].map((t) => h('th', {}, t)))), body);
+    const table = h('table', {}, h('thead', {}, h('tr', {}, ['Yaş', 'Bağlam', 'Sebep', 'Şikayet edilen', 'Şikayet eden', 'Durum'].map((t, i) => h('th', { class: i === 1 || i === 4 ? 'wide' : '' }, t)))), body);
     view.replaceChildren(bar, table, h('div', { id: 'detailBox' }));
     if (state.selected) openDetail(state.selected);
   }
 
+  // Yazılmış not ve seçimler, başka şikayete bakıp dönünce kaybolmaz (sayfa kapanana kadar)
+  const drafts = {};
   async function openDetail(id) {
+    await flush();
     state.selected = id;
-    document.querySelectorAll('tr.click').forEach((tr) => tr.classList.remove('sel'));
+    document.querySelectorAll('tr.click').forEach((tr) => tr.classList.toggle('sel', tr.dataset.id === String(id)));
     const box = $('detailBox'); if (!box) return;
     box.replaceChildren(h('p', { class: 'muted' }, 'Ayrıntı yükleniyor...'));
     let d;
@@ -225,13 +263,14 @@
             h('p', {}, s.body ? ['“', s.body, '” '] : null, h('span', { class: 'kv' }, fmt(s.at)), s.expired ? pill('süresi doldu, kanıt olarak tutuluyor', 'orange') : null),
             s.photo_path && s.status === 'approved' && !s.expired ? h('button', { class: 'small danger', onclick: async () => {
               if (!confirm('Bu hikâye herkesten kaldırılsın mı?')) return;
-              try { await rpc('mod_review_story', { p_story: s.id, p_status: 'rejected' }); toast('Hikâye kaldırıldı.'); openDetail(id); } catch (e) { toast(e.message, true); }
+              try { await rpc('mod_review_story', { p_story: s.id, p_status: 'rejected' }); toast('Hikâye kaldırıldı, artık kimse göremez.'); openDetail(id); } catch (e) { toast(e.message, true); }
             } }, 'Hikâyeyi kaldır') : null)))
         : h('p', { class: 'muted' }, 'Hikâye yok.'));
 
     const info = h('div', { class: 'card' },
       h('h3', {}, `Şikayet #${rep.id}`),
-      h('div', {}, pill(CONTEXT[rep.context] || rep.context), pill(REASON[rep.reason] || rep.reason, 'orange'), pill(STATUS[rep.status] || rep.status, closed ? 'green' : 'red')),
+      h('div', {}, pill(CONTEXT[rep.context] || rep.context), pill(reasonText(rep.reason, rep.details), urgency(rep.reason, rep.details) < 2 ? 'red' : 'orange'), pill(STATUS[rep.status] || rep.status, closed ? 'green' : 'red')),
+      who ? h('p', {}, 'Şikayet edilen: ', h('strong', {}, `${who.name}, ${who.age} yaş`), who.suspended ? pill('askıda', 'red') : null) : null,
       h('p', { class: 'kv' }, `Şikayet eden: ${d.reporter ? d.reporter.name : '(silinmiş)'} · ${fmt(rep.created_at)}`),
       rep.details ? h('p', {}, '“', rep.details, '”') : h('p', { class: 'muted' }, '(açıklama yazılmamış)'),
       rep.context === 'mesaj' ? [h('h3', {}, 'Son mesajlar'), (d.messages || []).length
@@ -243,11 +282,11 @@
               + (cl.answered_at && cl.ended_at ? ` · ${Math.max(1, Math.round((new Date(cl.ended_at) - new Date(cl.answered_at)) / 60000))} dk` : ''),
             h('small', {}, `${cl.from === 'reported' ? 'Arayan: şikayet edilen' : 'Arayan: şikayet eden'} · ${fmt(cl.at)}`))))
         : h('p', { class: 'muted' }, 'Arama kaydı bulunamadı.')] : null,
-      (d.other_reports || []).length ? [h('h3', {}, 'Bu kişiye ait diğer şikayetler'), h('div', {}, d.other_reports.map((o) => pill(`#${o.id} ${REASON[o.reason] || o.reason} · ${STATUS[o.status] || o.status}`)))] : null,
+      (d.other_reports || []).length ? [h('h3', {}, 'Bu kişiye ait diğer şikayetler'), h('div', {}, d.other_reports.map((o) => h('button', { class: 'small', onclick: () => openDetail(o.id) }, `#${o.id} ${REASON[o.reason] || o.reason}, ${STATUS[o.status] || o.status}`)))] : null,
       closed
         ? h('p', { class: 'kv' }, `Kapatıldı: ${rep.resolved_at ? fmt(rep.resolved_at) : ''}${rep.resolution_note ? ' · Not: ' + rep.resolution_note : ''}`)
         : actionForm(rep, who));
-    box.replaceChildren(h('div', { class: 'detail' }, profile, info));
+    box.replaceChildren(h('div', { class: 'detail' }, info, profile)); // telefonda önce şikayet ve karar, sonra profil
     box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
@@ -256,6 +295,10 @@
     const suspend = h('input', { type: 'checkbox' });
     const photos = h('input', { type: 'checkbox' });
     const bio = h('input', { type: 'checkbox' });
+    const draft = drafts[rep.id] || {};
+    note.value = draft.note || ''; suspend.checked = !!draft.suspend; photos.checked = !!draft.photos; bio.checked = !!draft.bio;
+    const keep = () => { drafts[rep.id] = { note: note.value, suspend: suspend.checked, photos: photos.checked, bio: bio.checked }; };
+    for (const el of [note, suspend, photos, bio]) el.addEventListener('input', keep);
     const checks = h('div', { class: 'checks' },
       h('label', {}, suspend, 'Hesabı askıya al (profil, eşleşme ve sohbet kapanır)'),
       h('label', {}, photos, 'Fotoğraflarını ve hikâyelerini reddet'),
@@ -264,17 +307,30 @@
       const anyAction = suspend.checked || photos.checked || bio.checked;
       if (decision === 'dismissed' && anyAction) { toast('Haksız bulunan şikayette işlem seçilemez.', true); return; }
       if (decision === 'actioned' && !anyAction && !confirm('Hiçbir işlem seçilmedi. Şikayet yine de "ihlal var" olarak kapatılsın mı?')) return;
-      if (decision === 'actioned' && suspend.checked && !confirm(`${who ? who.name : 'Bu kişi'} askıya alınacak. Emin misiniz?`)) return;
+      const name = who ? who.name : 'Bu kişi';
+      const what = [suspend.checked && 'hesabı askıya alınacak', photos.checked && 'bütün fotoğrafları ve hikâyeleri reddedilecek', bio.checked && "bio'su ve kartları silinecek"].filter(Boolean);
+      if (what.length && !confirm(`${name}:\n- ${what.join('\n- ')}\n\nDevam edilsin mi?`)) return;
+      if (decision === 'dismissed') {
+        const risk = urgency(rep.reason, rep.details) < 2 ? `Bu bir "${reasonText(rep.reason, rep.details)}" şikayeti. ` : '';
+        if (!confirm(`${risk}${name} için hiçbir işlem yapılmadan "haksız" olarak kapatılacak. Emin misiniz?`)) return;
+        const val = note.value;
+        state.selected = null; $('detailBox').replaceChildren();
+        const tr = document.querySelector('tr.sel'); if (tr) tr.hidden = true;
+        later('Haksız olarak kapatıldı.', () => rpc('mod_resolve', { p_report: rep.id, p_decision: decision, p_note: val, p_suspend: false, p_reject_photos: false, p_clear_bio: false }),
+          () => { if (tr) tr.hidden = false; openDetail(rep.id); }, () => { delete drafts[rep.id]; if (tr) tr.remove(); refreshCounts(); });
+        return;
+      }
       try {
         await rpc('mod_resolve', { p_report: rep.id, p_decision: decision, p_note: note.value, p_suspend: suspend.checked, p_reject_photos: photos.checked, p_clear_bio: bio.checked });
-        toast('Şikayet kapatıldı.'); state.selected = null; refresh();
+        delete drafts[rep.id]; state.selected = null; await refresh();
+        toast(what.length ? `Şikayet kapatıldı. ${name}: ${what.join(', ').replace(/alınacak/g, 'alındı').replace(/reddedilecek/g, 'reddedildi').replace(/silinecek/g, 'silindi')}.` : 'Şikayet kapatıldı, işlem yapılmadı.');
       } catch (e) { toast(e.message, true); }
     }
     return h('div', {}, h('h3', {}, 'Karar'), note, checks,
       h('div', { class: 'actions' },
-        rep.status === 'open' ? h('button', { onclick: async () => { try { await rpc('mod_claim', { p_report: rep.id }); toast('İncelemeye alındı.'); refresh(); } catch (e) { toast(e.message, true); } } }, 'İncelemeye al') : null,
-        h('button', { class: 'ok', onclick: () => resolve('dismissed') }, 'Haksız, kapat'),
-        h('button', { class: 'danger', onclick: () => resolve('actioned') }, 'İhlal var, kapat')));
+        rep.status === 'open' ? h('button', { onclick: async () => { try { await rpc('mod_claim', { p_report: rep.id }); const chosen = suspend.checked || photos.checked || bio.checked; await refresh(); toast(chosen ? 'İncelemeye alındı. Seçtiğin işlemler HENÜZ uygulanmadı, uygulamak için "İhlal var"a bas.' : 'İncelemeye alındı.', chosen); } catch (e) { toast(e.message, true); } } }, 'İncelemeye al') : null,
+        h('button', { onclick: () => resolve('dismissed') }, 'Haksız, kapat'),
+        h('button', { class: 'danger full', onclick: () => resolve('actioned') }, 'İhlal var, kapat')));
   }
 
   // ---------- Fotoğraflar ----------
@@ -290,7 +346,8 @@
       const card = h('div', { class: 'pcard' }, photoBox(urls[r.photo_path], 'pending', null), h('div', { class: 'kv' }, `${r.user_name} · ${ageOf(r.photo_created_at).text} önce`),
         refs[r.photo_user] ? [h('p', { class: 'kv' }, 'Onaylı profil. Aynı kişi mi? Değilse reddet.'), h('div', { class: 'photos refs' }, refs[r.photo_user].map((p) => photoBox(urls[p], 'approved', null)))] : null);
       const act = (status) => async () => {
-        try { await rpc('mod_review_photo', { p_photo: r.photo_id, p_status: status }); card.remove(); toast(status === 'approved' ? 'Onaylandı.' : 'Reddedildi.'); refreshCounts(); } catch (e) { toast(e.message, true); }
+        card.hidden = true;
+        later(`${r.user_name}: fotoğraf ${status === 'approved' ? 'onaylandı' : 'reddedildi'}.`, () => rpc('mod_review_photo', { p_photo: r.photo_id, p_status: status }), () => { card.hidden = false; }, () => { card.remove(); refreshCounts(); });
       };
       card.append(h('div', { class: 'btns' }, h('button', { class: 'ok small', onclick: act('approved') }, 'Onayla'), h('button', { class: 'danger small', onclick: act('rejected') }, 'Reddet')));
       return card;
@@ -308,7 +365,8 @@
     const grid = h('div', { class: 'grid' }, rows.map((r) => {
       const card = h('div', { class: 'pcard' }, photoBox(urls[r.story_path], 'pending', null), h('div', { class: 'kv' }, `${r.user_name} · ${ageOf(r.story_created_at).text} önce`), r.story_body ? h('p', {}, '“', r.story_body, '”') : null);
       const act = (status) => async () => {
-        try { await rpc('mod_review_story', { p_story: r.story_id, p_status: status }); card.remove(); toast(status === 'approved' ? 'Hikâye yayında.' : 'Reddedildi.'); refreshCounts(); } catch (e) { toast(e.message, true); }
+        card.hidden = true;
+        later(`${r.user_name}: hikâye ${status === 'approved' ? 'yayına alınıyor' : 'reddedildi'}.`, () => rpc('mod_review_story', { p_story: r.story_id, p_status: status }), () => { card.hidden = false; }, () => { card.remove(); refreshCounts(); });
       };
       card.append(h('div', { class: 'btns' }, h('button', { class: 'ok small', onclick: act('approved') }, 'Onayla'), h('button', { class: 'danger small', onclick: act('rejected') }, 'Reddet')));
       return card;
@@ -368,7 +426,7 @@
     const body = h('tbody', {}, rows.map((r) => h('tr', {},
       h('td', {}, r.user_name), h('td', {}, r.since ? fmt(r.since) : '-'),
       h('td', {}, h('button', { class: 'small', onclick: async () => {
-        const note = prompt(`${r.user_name} için askıyı kaldırma notu (isteğe bağlı):`, 'İtiraz kabul edildi');
+        const note = prompt(`${r.user_name} için askısı kaldırılacak: profili ve sohbetleri yeniden açılır.\n\nNot (isteğe bağlı):`, '');
         if (note === null) return;
         try { await rpc('mod_set_suspended', { p_user: r.user_id, p_suspended: false, p_note: note }); toast('Askı kaldırıldı.'); refresh(); } catch (e) { toast(e.message, true); }
       } }, 'Askıyı kaldır')))));
@@ -376,6 +434,7 @@
   }
 
   // ---------- Yasaklı terimler ----------
+  const COMMON = new Set('ama ben sen biz siz onlar bir bana sana için çok var yok evet hayır tamam selam merhaba nasılsın iyi iyiyim güzel seni beni kahve çay bugün yarın şimdi sonra gibi kadar daha olur olmaz değil neden nasıl nerede zaman teşekkürler lütfen canım alevi dede cem semah deyiş türkü'.split(' '));
   async function viewTerms() {
     const rows = await rpc('mod_terms');
     const view = $('view');
@@ -384,7 +443,12 @@
     const mode = h('select', {}, h('option', { value: 'word' }, 'Sözcük olarak (önerilir)'), h('option', { value: 'sub' }, 'Birleşik metinde (en az 6 harf)'));
     const cat = h('select', {}, Object.entries(CATEGORY).map(([k, v]) => h('option', { value: k }, v)));
     const add = h('button', { class: 'primary', onclick: async () => {
-      if (!term.value.trim()) return;
+      const word = term.value.trim(); const plain = word.toLocaleLowerCase('tr');
+      if (!word) return;
+      if (rows.some((r) => r.term_text.toLocaleLowerCase('tr') === plain)) { toast('Bu terim zaten listede.', true); return; }
+      if (plain.replace(/[^\p{L}]/gu, '').length < (mode.value === 'sub' ? 6 : 3)) { toast(mode.value === 'sub' ? 'Birleşik türde en az 6 harf gerekir.' : 'En az 3 harf gerekir: kısa terim normal mesajları da engeller.', true); return; }
+      if (COMMON.has(plain)) { toast(`"${word}" günlük konuşmada geçen bir sözcük. Eklenirse üyeler yazışamaz.`, true); return; }
+      if (!confirm(`Bundan sonra içinde "${word}" geçen mesaj, bio, kart ve hikâye ${mode.value === 'sub' ? '(başka sözcüğün içinde geçse bile) ' : ''}reddedilecek. Eklensin mi?`)) return;
       try { await rpc('mod_term_add', { p_term: term.value, p_mode: mode.value, p_category: cat.value }); toast('Terim eklendi, filtre hemen uyguluyor.'); refresh(); } catch (e) { toast(/unique|duplicate/i.test(e.message) ? 'Bu terim zaten listede.' : /check/i.test(e.message) ? 'Terim geçersiz (sub türü için en az 6 harf gerekir).' : e.message, true); }
     } }, 'Ekle');
     const bar = h('div', { class: 'row' }, search, term, mode, cat, add);
@@ -414,10 +478,17 @@
     const activeCount = rows.filter((r) => r.q_active).length;
     async function saveSettings(enabled) {
       const per = Number(fPer.value);
+      const limits = [[fPer, 'Deneme başına soru', 3, 30], [fPass, 'Geçme yüzdesi', 50, 100], [fAtt, 'Günlük deneme', 1, 20], [fCool, 'Bekleme', 0, 1440], [fValid, 'Geçme geçerliliği', 1, 90], [fTime, 'Süre', 5, 180]];
+      for (const [el, name, min, max] of limits) {
+        const v = el.value.trim();
+        if (v === '' || !Number.isInteger(Number(v)) || Number(v) < min || Number(v) > max) { el.focus(); toast(`${name}: ${min} ile ${max} arasında bir sayı yaz.`, true); return; }
+      }
+      if (enabled && per > activeCount) { fPer.focus(); toast(`Havuzda ${activeCount} etkin soru var, denemede ${per} soru sorulamaz.`, true); return; }
+      if (!enabled && st.enabled && !confirm('Sınav kapanınca topluluktan olmayanlar da sınavsız kaydolabilir. Kapatılsın mı?')) return;
       if (enabled && !st.enabled && !confirm(`Sınav açılınca yeni kayıtlar önce bu sınavı geçmek zorunda olacak (${per} soru, en az %${fPass.value} doğru). Soruları ve yanlış şıkları gözden geçirdiniz mi?`)) return;
       try {
         await rpc('mod_quiz_set', { p_enabled: enabled, p_per: per, p_pass: Number(fPass.value), p_attempts: Number(fAtt.value), p_cooldown: Number(fCool.value), p_valid_days: Number(fValid.value), p_time_limit: Number(fTime.value) });
-        toast(enabled ? 'Sınav açık: yeni kayıtlar önce sınava girer.' : 'Ayarlar kaydedildi.'); refresh();
+        await refresh(); toast(enabled === st.enabled ? 'Ayarlar kaydedildi.' : enabled ? 'Sınav açıldı: yeni kayıtlar önce sınava girer.' : 'Sınav KAPANDI: yeni kayıtlar sınavsız yapılır.');
       } catch (e) { toast(/check/i.test(e.message) ? 'Ayar aralık dışında (soru 3-30, geçme %50-100, deneme 1-20, bekleme 0-1440 dk, geçerlilik 1-90 gün, süre 5-180 dk).' : e.message, true); }
     }
     const lbl = (text, input) => h('label', { class: 'inline' }, text, input);
